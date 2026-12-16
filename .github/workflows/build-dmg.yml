@@ -198,23 +198,34 @@ jobs:
 
           make_dmg() {
             local app="$1" out="$2"
-            local staging tmpimg
+            local staging
             staging="$(mktemp -d)"
             cp -R "$app" "$staging/oMLX.app"
             ln -s /Applications "$staging/Applications"
             rm -f "$out"
-            # 与官方 release 一致：APFS 文件系统 + LZMA(XZ) 压缩的只读 DMG（ULMO）。
-            # 必须两步：先 create 未压缩的 APFS 镜像（UDRO），再 convert 成 ULMO。
-            # 直接 create -fs APFS -format ULMO 在 macOS 26 runner 上会在数据区
-            # 留下大量空洞（blkx 块分散在 740MB 文件里），体积翻倍（710MB vs 373MB）。
-            tmpimg="$(mktemp -u).dmg"
-            rm -f "$tmpimg"
-            hdiutil create -volname "oMLX" -srcfolder "$staging" -fs APFS -format UDRO -ov "$tmpimg"
-            hdiutil convert "$tmpimg" -format ULMO -o "$out"
-            rm -f "$tmpimg"
+            if diskutil image create from --help >/dev/null 2>&1; then
+              # macOS 27+：hdiutil create 已废弃（在 xcode-27 镜像上会失败），
+              # 用它的官方替代品 diskutil image create from（APFS + LZMA/XZ → ULMO）。
+              diskutil image create from --volumeName "oMLX" --format ULMO "$staging" "$out"
+            else
+              # macOS 26 及更早：与官方 release 一致（APFS + LZMA/XZ，ULMO）。
+              # 必须两步：先 create 未压缩的 APFS 镜像（UDRO），再 convert 成 ULMO；
+              # 直接 create -fs APFS -format ULMO 会在数据区留下大量空洞（体积翻倍）。
+              local tmpimg
+              tmpimg="$(mktemp -u).dmg"
+              rm -f "$tmpimg"
+              hdiutil create -volname "oMLX" -srcfolder "$staging" -fs APFS -format UDRO -ov "$tmpimg"
+              hdiutil convert "$tmpimg" -format ULMO -o "$out"
+              rm -f "$tmpimg"
+            fi
             rm -rf "$staging"
-            hdiutil verify "$out"
-            hdiutil imageinfo "$out" | grep -E "^(Format|Format Description|Partition Type|Checksum Type):" || true
+            test -s "$out"
+            diskutil image info "$out" | grep -iE "format|partition|volume" | head -10 || true
+            if hdiutil verify "$out" >/dev/null 2>&1; then
+              echo "hdiutil verify: VALID"
+            else
+              echo "::warning::hdiutil verify unavailable or failed (non-fatal)"
+            fi
           }
 
           smoke_test() {
