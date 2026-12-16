@@ -9,7 +9,21 @@
    - `ref`：`jundot/omlx` 的分支或 tag，例如 `main`（最新源码）或 `v0.8.6rc2`
    - `publish_release`：勾选后会把 DMG 发布为本仓库的 GitHub Release（不勾则只作为 workflow artifact 上传，保留 30 天）
    - `release_tag`：可选，自定义 Release tag（留空自动生成 `omlx-<版本>-<短commit>-run<编号>`）
+   - `pbs_installer_version`：可选，固定 `pbs-installer` 版本（决定内嵌 CPython 3.11 运行时来自哪个 python-build-standalone 构建）
+   - `dep_cutoff`：可选，传给 uv 的 `UV_EXCLUDE_NEWER`，把 PyPI 依赖解析冻结在该时间点之前
 3. 等待约 30–60 分钟，在 run 页面底部下载 artifact 或到 Releases 下载。
+
+### 复刻官方某个 release
+
+官方流水线在发布当天用当时的 Xcode（v0.8.6rc2 是 Xcode 27.2 / SDK 27.2）、当时的 PyPI 最新版依赖和当时的 `pbs-installer` 构建，本仓库的 `xcode-27` runner 已默认使用 Xcode 27.2。要尽量复刻某个版本，再加上对应的冻结参数，例如 v0.8.6rc2：
+
+| 参数 | 值 |
+|------|-----|
+| `ref` | `v0.8.6rc2` |
+| `pbs_installer_version` | `2026.12.11` |
+| `dep_cutoff` | `2026-12-13T11:00:00Z` |
+
+（2026-12-13 发布之后的 PyPI 更新，如 fastapi 0.168.1、filelock 4.6.1、uvicorn 0.57.0 等，靠 `dep_cutoff` 排除；`pbs-installer` 2026.12.15 对应的新版 CPython 运行时布局与官方不同，所以固定在 2026.12.11。）
 
 ## 产出
 
@@ -20,7 +34,9 @@
 | `oMLX-<版本>-macos15-sequoia.dmg` | 内嵌 `mlx`/`mlx-metal` 的 `macosx_15_0` wheel，最低 macOS 15 |
 | `oMLX-<版本>-macos26-27.dmg` | 内嵌 `macosx_26_0` wheel（含 M5 Neural Accelerator / NAX kernels），最低 macOS 26 |
 
-构建流程与仓库自带脚本一致：`packaging/build.py --venvstacks-only` 生成内嵌 Python 3.11 层 → `apps/omlx-mac/Scripts/build.sh release --with-custom-kernel` 编译 Swift App + 5 个原生 Metal custom kernels（含 NAX metallib）+ ad-hoc 签名 → `hdiutil` 打包（附带 `/Applications` 快捷方式）。
+构建流程与仓库自带脚本一致：`packaging/build.py --venvstacks-only` 生成内嵌 Python 3.11 层 → `apps/omlx-mac/Scripts/build.sh release --with-custom-kernel` 编译 Swift App + 5 个原生 Metal custom kernels（含 NAX metallib）+ ad-hoc 签名 → 生成 `omlx/_build_info.py`、预编译 `omlx` 的 `.pyc` → `hdiutil` 两步打包（先创建未压缩 APFS 镜像 `UDRO`，再 `convert -format ULMO` 成 APFS + LZMA/XZ 压缩的只读 DMG，内含 `oMLX.app` 和 `/Applications` 快捷方式）。
+
+构建在 GitHub 的 `xcode-27`（macOS 27 arm64，Xcode 27.2）runner 上运行，写死 `/Applications/Xcode.app` 的 `actool` 路径会在 workflow 里改成跟随 `DEVELOPER_DIR`。
 
 ## 与官方 release 的区别
 
