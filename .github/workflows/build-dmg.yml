@@ -170,16 +170,15 @@ jobs:
             cp -R "$app" "$staging/oMLX.app"
             ln -s /Applications "$staging/Applications"
             rm -f "$out"
-            # 与官方 release 一致：APFS 文件系统 + LZMA(XZ) 压缩（ULMO）。
-            # 默认的 UDZO 是 HFS+ + zlib，打出来比官方大一倍多。
-            if ! hdiutil create -volname "oMLX" -srcfolder "$staging" -fs APFS -format ULMO -ov "$out"; then
-              echo "::warning::hdiutil APFS+ULMO direct create failed; trying create-then-convert"
-              rm -f "$out"
-              tmpimg="$(mktemp -u).dmg"
-              hdiutil create -volname "oMLX" -srcfolder "$staging" -fs APFS -format UDRO -ov "$tmpimg"
-              hdiutil convert "$tmpimg" -format ULMO -o "$out"
-              rm -f "$tmpimg"
-            fi
+            # 与官方 release 一致：APFS 文件系统 + LZMA(XZ) 压缩的只读 DMG（ULMO）。
+            # 必须两步：先 create 未压缩的 APFS 镜像（UDRO），再 convert 成 ULMO。
+            # 直接 create -fs APFS -format ULMO 在 macOS 26 runner 上会在数据区
+            # 留下大量空洞（blkx 块分散在 740MB 文件里），体积翻倍（710MB vs 373MB）。
+            tmpimg="$(mktemp -u).dmg"
+            rm -f "$tmpimg"
+            hdiutil create -volname "oMLX" -srcfolder "$staging" -fs APFS -format UDRO -ov "$tmpimg"
+            hdiutil convert "$tmpimg" -format ULMO -o "$out"
+            rm -f "$tmpimg"
             rm -rf "$staging"
             hdiutil verify "$out"
             hdiutil imageinfo "$out" | grep -E "^(Format|Format Description|Partition Type|Checksum Type):" || true
