@@ -1,0 +1,266 @@
+name: Build oMLX DMG
+
+# Builds oMLX.app + DMGs straight from jundot/omlx source on a GitHub-hosted
+# macOS 26 (Apple Silicon) runner, mirroring the repository's own release
+# pipeline: `packaging/build.py --venvstacks-only` for the embedded Python
+# layers and `apps/omlx-mac/Scripts/build.sh release --with-custom-kernel`
+# for the Swift app + native custom kernels, then `hdiutil` for the DMG.
+#
+# Two variants are produced, named like the official release assets:
+#   oMLX-<version>-macos15-sequoia.dmg  (mlx/mlx-metal macosx_15_0 wheels)
+#   oMLX-<version>-macos26-27.dmg       (mlx/mlx-metal macosx_26_0 wheels, M5 NAX)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "jundot/omlx 的分支或 tag（例如 main、v0.8.6rc2）"
+        required: true
+        default: main
+        type: string
+      publish_release:
+        description: "把 DMG 发布为本仓库的 GitHub Release（否则仅作为 Actions artifact 上传）"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release tag（publish_release=true 时生效；留空自动生成）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: omlx-dmg-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-dmg:
+    runs-on: macos-26
+    timeout-minutes: 240
+    steps:
+      - name: Resolve source ref in jundot/omlx
+        id: resolve
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          ref="$INPUT_REF"
+          if git ls-remote --exit-code https://github.com/jundot/omlx.git "refs/heads/$ref" >/dev/null 2>&1; then
+            full="refs/heads/$ref"
+          elif git ls-remote --exit-code https://github.com/jundot/omlx.git "refs/tags/$ref" >/dev/null 2>&1; then
+            full="refs/tags/$ref"
+          else
+            echo "::error::ref '$ref' 不存在于 jundot/omlx（既不是分支也不是 tag）"
+            exit 1
+          fi
+          echo "full_ref=$full" >> "$GITHUB_OUTPUT"
+          echo "Using jundot/omlx @ $full"
+
+      - name: Checkout jundot/omlx
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: jundot/omlx
+          ref: ${{ steps.resolve.outputs.full_ref }}
+          fetch-depth: 0
+          path: src
+          persist-credentials: false
+
+      - name: Select Xcode and inspect source
+        working-directory: src
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.5.app ]; then
+            XCODE_APP=/Applications/Xcode_26.5.app
+          else
+            XCODE_APP="$(cd "$(xcode-select -p)/.." && pwd)"
+          fi
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using Xcode: $XCODE_APP"
+          xcodebuild -version
+          echo "macOS SDK: $(xcrun --sdk macosx --show-sdk-version)"
+          # build.sh 里的 actool 路径写死了 /Applications/Xcode.app
+          if [ ! -e /Applications/Xcode.app ]; then
+            sudo ln -s "$XCODE_APP" /Applications/Xcode.app
+          fi
+          VERSION=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' omlx/_version.py)
+          test -n "$VERSION"
+          echo "OMLX_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Source commit: $(git rev-parse HEAD)"
+          echo "oMLX version: $VERSION"
+          df -h /
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        working-directory: src
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          NANOBIND_PIN=$(sed -n 's/^[[:space:]]*"nanobind==\([0-9][0-9.]*\)".*/\1/p' pyproject.toml | head -1)
+          MLX_PIN=$(sed -n 's/^[[:space:]]*"mlx==\([0-9][0-9.]*\)".*/\1/p' pyproject.toml | head -1)
+          echo "Pins from pyproject.toml: nanobind=$NANOBIND_PIN mlx=$MLX_PIN"
+          test -n "$NANOBIND_PIN"
+          test -n "$MLX_PIN"
+          # venvstacks 驱动 packaging/build.py；其余是 setup.py build_ext 的
+          # [build-system] 依赖（nanobind 必须与 MLX 构建时一致，见 build.sh 检查）
+          python -m pip install \
+            "venvstacks>=0.7.0" "pbs-installer>=2026.10.26" \
+            "setuptools>=61.0" "wheel" "cmake>=3.27" \
+            "nanobind==${NANOBIND_PIN}" "mlx==${MLX_PIN}"
+          python -c "import venvstacks, nanobind; print('venvstacks OK, nanobind', nanobind.__version__)"
+
+      - name: Build venvstacks Python layers
+        working-directory: src
+        run: |
+          set -euo pipefail
+          python packaging/build.py --venvstacks-only
+          test -d packaging/_export
+          df -h /
+
+      - name: Prepare per-target exports (macOS 15 default + macOS 26 wheels)
+        working-directory: src
+        run: |
+          set -euo pipefail
+          rm -rf packaging/_export-15 packaging/_export-26
+          # 默认导出（venvstacks 选中的 mlx/mlx-metal wheel）→ macOS 15 版
+          mv packaging/_export packaging/_export-15
+          # 复制一份，把 mlx/mlx-metal 换成 macosx_26_0_arm64 wheel（含 M5 NAX kernels）
+          cp -R packaging/_export-15 packaging/_export-26
+          python - <<'PY'
+          import importlib.util
+          import pathlib
+
+          spec = importlib.util.spec_from_file_location(
+              "omlx_packaging_build", "packaging/build.py"
+          )
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.swap_platform_wheels(pathlib.Path("packaging/_export-26"), "26.0")
+          PY
+          # 释放 venvstacks 中间产物，给 runner 磁盘腾空间
+          rm -rf packaging/_build packaging/_wheels packaging/_platform_wheels
+          df -h /
+
+      - name: Build DMGs (macos15-sequoia + macos26-27)
+        working-directory: src
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          make_dmg() {
+            local app="$1" out="$2"
+            local staging
+            staging="$(mktemp -d)"
+            cp -R "$app" "$staging/oMLX.app"
+            ln -s /Applications "$staging/Applications"
+            rm -f "$out"
+            hdiutil create -volname "oMLX" -srcfolder "$staging" -ov -format UDZO "$out"
+            rm -rf "$staging"
+            hdiutil verify "$out"
+          }
+
+          smoke_test() {
+            local app="$1"
+            local res="$app/Contents/Resources"
+            local py="$res/Python/cpython-3.11/bin/python3"
+            test -x "$py"
+            test -f "$res/omlx_web/templates/dashboard.html"
+            if [ -f "$res/omlx/custom_kernels/quant_matmul/omlx_quant_matmul_kernels_nax.metallib" ]; then
+              echo "NAX metallib: present"
+            else
+              echo "::warning::NAX metallib missing (only expected when built without SDK >= 26.2)"
+            fi
+            (
+              cd /tmp
+              PYTHONDONTWRITEBYTECODE=1 \
+              PYTHONHOME="$res/Python/cpython-3.11" \
+              PYTHONPATH="$res:$res/Python/framework-mlx-base/lib/python3.11/site-packages" \
+              "$py" - <<'PY'
+          import mlx.core as mx
+          import omlx
+          import omlx_web
+          from omlx.custom_kernels import native_kernel_status
+
+          status = native_kernel_status()
+          print("omlx", omlx.__version__, "| mlx", mx.__version__)
+          for pkg, report in status.items():
+              print(f"  kernel {pkg}: available={report['available']} import_error={report['import_error']}")
+          failed = [k for k, v in status.items() if not v["available"]]
+          if failed:
+              raise SystemExit(f"native kernels unavailable: {failed}")
+          print("bundled python smoke test OK")
+          PY
+            )
+            codesign --verify --deep --strict "$app"
+            echo "LSMinimumSystemVersion=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+            echo "CFBundleShortVersionString=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+            echo "CFBundleVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")"
+          }
+
+          echo "=== Variant 1/2: macOS 15 (Sequoia) ==="
+          OMLX_EXPORT_DIR="$PWD/packaging/_export-15" \
+          OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-15" \
+          OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=15.0 \
+            apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
+          smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app"
+          make_dmg "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" \
+                   "$PWD/dist/oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
+          rm -rf apps/omlx-mac/build/Stage-15 packaging/_export-15
+          df -h /
+
+          echo "=== Variant 2/2: macOS 26-27 ==="
+          OMLX_EXPORT_DIR="$PWD/packaging/_export-26" \
+          OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-26" \
+          OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=26.0 \
+            apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
+          smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app"
+          make_dmg "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" \
+                   "$PWD/dist/oMLX-${OMLX_VERSION}-macos26-27.dmg"
+          rm -rf apps/omlx-mac/build/Stage-26 packaging/_export-26
+          df -h /
+
+          shasum -a 256 dist/*.dmg | tee dist/SHA256SUMS.txt
+          ls -lh dist
+
+      - name: Upload DMGs as workflow artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: omlx-${{ env.OMLX_VERSION }}-dmgs
+          path: |
+            src/dist/*.dmg
+            src/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            short="$(git rev-parse --short=7 HEAD)"
+            tag="omlx-${OMLX_VERSION}-${short}-run${GITHUB_RUN_NUMBER}"
+          fi
+          notes="Built from jundot/omlx \`$INPUT_REF\` ($(git rev-parse HEAD)) by [GitHub Actions run ${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+
+          The app is ad-hoc signed (same as the upstream source build), not Developer ID signed or notarized. On first launch: right-click → Open, or run \`xattr -dr com.apple.quarantine /Applications/oMLX.app\`."
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.dmg dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/*.dmg dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "oMLX ${OMLX_VERSION} (${INPUT_REF})" \
+              --notes "$notes"
+          fi
