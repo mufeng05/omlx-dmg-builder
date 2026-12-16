@@ -180,12 +180,15 @@ jobs:
           mod.swap_platform_wheels(pathlib.Path("packaging/_export-26"), "26.0")
           PY
           rm -rf packaging/_export
-          # 官方 app 的 cpython-3.11 层只保留 bin/ 与 lib/：去掉头文件、man、
-          # *-config、postinstall.py 和 venvstacks 元数据，与官方 DMG 的层布局一致
+          # 官方 app 的 Python 层剪掉了开发/venvstacks 簿记文件：
+          # cpython-3.11 只保留 bin/（python*）与 lib/；framework-mlx-base 只保留 lib/
           for d in packaging/_export-15 packaging/_export-26; do
-            rm -rf "$d/__venvstacks__" "$d/cpython-3.11/include" "$d/cpython-3.11/share"
-            rm -f "$d/cpython-3.11/postinstall.py" \
-                  "$d/cpython-3.11/bin/python3-config" "$d/cpython-3.11/bin/python3.11-config"
+            rm -rf "$d/__venvstacks__" \
+                   "$d/cpython-3.11/include" "$d/cpython-3.11/share" \
+                   "$d/framework-mlx-base/bin" "$d/framework-mlx-base/share"
+            rm -f "$d/cpython-3.11/postinstall.py" "$d/cpython-3.11/pyvenv.cfg" \
+                  "$d/cpython-3.11/bin/python3-config" "$d/cpython-3.11/bin/python3.11-config" \
+                  "$d/framework-mlx-base/postinstall.py" "$d/framework-mlx-base/pyvenv.cfg"
           done
           # 释放 venvstacks 中间产物，给 runner 磁盘腾空间
           rm -rf packaging/_build packaging/_wheels packaging/_platform_wheels
