@@ -123,15 +123,17 @@ jobs:
           test -d packaging/_export
           df -h /
 
-      - name: Prepare per-target exports (macOS 15 default + macOS 26 wheels)
+      - name: Prepare per-target exports (macOS 15 and macOS 26 wheels)
         working-directory: src
         run: |
           set -euo pipefail
           rm -rf packaging/_export-15 packaging/_export-26
-          # 默认导出（venvstacks 选中的 mlx/mlx-metal wheel）→ macOS 15 版
-          mv packaging/_export packaging/_export-15
-          # 复制一份，把 mlx/mlx-metal 换成 macosx_26_0_arm64 wheel（含 M5 NAX kernels）
-          cp -R packaging/_export-15 packaging/_export-26
+          # venvstacks 在 macOS 26 runner 上默认会挑 macosx_26_0 的 mlx wheel，
+          # 所以两个变体都显式换成各自的平台 wheel：
+          #   macos15-sequoia → macosx_15_0_arm64（官方 sequoia 包同样内嵌 15 的 wheel）
+          #   macos26-27      → macosx_26_0_arm64（含 M5 NAX kernels）
+          cp -R packaging/_export packaging/_export-15
+          cp -R packaging/_export packaging/_export-26
           python - <<'PY'
           import importlib.util
           import pathlib
@@ -141,10 +143,18 @@ jobs:
           )
           mod = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(mod)
+          mod.swap_platform_wheels(pathlib.Path("packaging/_export-15"), "15.0")
           mod.swap_platform_wheels(pathlib.Path("packaging/_export-26"), "26.0")
           PY
+          rm -rf packaging/_export
           # 释放 venvstacks 中间产物，给 runner 磁盘腾空间
           rm -rf packaging/_build packaging/_wheels packaging/_platform_wheels
+          echo "--- embedded mlx wheel tags ---"
+          for d in packaging/_export-15 packaging/_export-26; do
+            echo "[$d]"
+            grep -h "^Tag: cp311-cp311-macosx" \
+              "$d"/framework-mlx-base/lib/python3.11/site-packages/mlx-*.dist-info/WHEEL
+          done
           df -h /
 
       - name: Build DMGs (macos15-sequoia + macos26-27)
@@ -166,7 +176,7 @@ jobs:
           }
 
           smoke_test() {
-            local app="$1"
+            local app="$1" expected_min="$2"
             local res="$app/Contents/Resources"
             local py="$res/Python/cpython-3.11/bin/python3"
             test -x "$py"
@@ -198,7 +208,13 @@ jobs:
           PY
             )
             codesign --verify --deep --strict "$app"
-            echo "LSMinimumSystemVersion=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+            local minver
+            minver="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+            echo "LSMinimumSystemVersion=$minver"
+            if [ "$minver" != "$expected_min" ]; then
+              echo "::error::expected LSMinimumSystemVersion $expected_min, got $minver"
+              exit 1
+            fi
             echo "CFBundleShortVersionString=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
             echo "CFBundleVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")"
           }
@@ -208,7 +224,7 @@ jobs:
           OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-15" \
           OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=15.0 \
             apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
-          smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app"
+          smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" 15.0
           make_dmg "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" \
                    "$PWD/dist/oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
           rm -rf apps/omlx-mac/build/Stage-15 packaging/_export-15
@@ -219,7 +235,7 @@ jobs:
           OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-26" \
           OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=26.0 \
             apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
-          smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app"
+          smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" 26.0
           make_dmg "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" \
                    "$PWD/dist/oMLX-${OMLX_VERSION}-macos26-27.dmg"
           rm -rf apps/omlx-mac/build/Stage-26 packaging/_export-26
