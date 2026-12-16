@@ -25,6 +25,12 @@
 
 （2026-12-13 发布之后的 PyPI 更新，如 fastapi 0.168.1、filelock 4.6.1、uvicorn 0.57.0 等，靠 `dep_cutoff` 排除；官方 v0.8.6rc2 的 CPython 运行时是 PBS 20261201 构建（tcl 9.0.4、itcl 4.3.8、pip 26.3），对应 `pbs-installer` 2026.12.1：再新的版本是 PBS 20261208+，tcl 升到 9.0.5、PyPI 上 12-10 起 pip 升级到 26.3.1。）
 
+## 支持范围
+
+- 适用于 `jundot/omlx` 从 **v0.5.0 到 v0.8.6rc2 及更新的 tag / `main`**（同一套 Swift app + venvstacks + custom kernels 构建管线）。
+- 版本号从 `omlx/_version.py` 读取，依赖从 `pyproject.toml` 动态解析，custom kernels 列表由上游 `setup.py` / `native_kernel_status()` 自动决定，不写死。
+- v0.4.x 及更早版本没有 `--with-custom-kernel` 参数、`pyproject.toml` 里也没有 `mlx==` 固定版本；v0.3.x 及更早还是 PyObjC 管线（没有 `apps/omlx-mac`），不在本工作流支持范围内。
+
 ## 产出
 
 与官方 release 同名同结构的两个 DMG：

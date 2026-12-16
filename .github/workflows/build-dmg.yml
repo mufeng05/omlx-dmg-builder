@@ -98,10 +98,15 @@ jobs:
           echo "macOS SDK: $(xcrun --sdk macosx --show-sdk-version)"
           # build.sh 里的 actool 路径写死了 /Applications/Xcode.app（在 xcode-27
           # 镜像上是默认的 27.1），改成跟随 DEVELOPER_DIR 以使用选定的 Xcode。
-          sed -i '' 's#/Applications/Xcode.app/Contents/Developer/usr/bin/actool#${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool#' \
-            apps/omlx-mac/Scripts/build.sh
-          grep -q 'DEVELOPER_DIR:-/Applications/Xcode.app' apps/omlx-mac/Scripts/build.sh \
-            || { echo "::error::failed to patch ACTOOL path in build.sh"; exit 1; }
+          # 如果上游某天自己修掉了这处硬编码，就跳过 patch（不影响构建）。
+          if grep -q '/Applications/Xcode.app/Contents/Developer/usr/bin/actool' apps/omlx-mac/Scripts/build.sh; then
+            sed -i '' 's#/Applications/Xcode.app/Contents/Developer/usr/bin/actool#${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool#' \
+              apps/omlx-mac/Scripts/build.sh
+            grep -q 'DEVELOPER_DIR:-/Applications/Xcode.app' apps/omlx-mac/Scripts/build.sh \
+              || { echo "::error::failed to patch ACTOOL path in build.sh"; exit 1; }
+          else
+            echo "build.sh has no hardcoded /Applications/Xcode.app actool path; skipping patch"
+          fi
           if [ ! -e /Applications/Xcode.app ]; then
             sudo ln -s "$XCODE_APP" /Applications/Xcode.app
           fi
