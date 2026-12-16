@@ -180,6 +180,13 @@ jobs:
           mod.swap_platform_wheels(pathlib.Path("packaging/_export-26"), "26.0")
           PY
           rm -rf packaging/_export
+          # 官方 app 的 cpython-3.11 层只保留 bin/ 与 lib/：去掉头文件、man、
+          # *-config、postinstall.py 和 venvstacks 元数据，与官方 DMG 的层布局一致
+          for d in packaging/_export-15 packaging/_export-26; do
+            rm -rf "$d/__venvstacks__" "$d/cpython-3.11/include" "$d/cpython-3.11/share"
+            rm -f "$d/cpython-3.11/postinstall.py" \
+                  "$d/cpython-3.11/bin/python3-config" "$d/cpython-3.11/bin/python3.11-config"
+          done
           # 释放 venvstacks 中间产物，给 runner 磁盘腾空间
           rm -rf packaging/_build packaging/_wheels packaging/_platform_wheels
           echo "--- embedded mlx wheel tags ---"
@@ -286,6 +293,10 @@ jobs:
             (
               cd "$res"
               PYTHONHOME="$res/Python/cpython-3.11" "$py" -m compileall -q -j 0 omlx
+              # 官方包里由 build.py 后装（zip 解包/pip --no-compile）的包也有 .pyc
+              # （mlx、tvm_ffi、xgrammar、paroquant、en_core_web_sm），补齐到整个 site-packages
+              PYTHONHOME="$res/Python/cpython-3.11" "$py" -m compileall -q -j 0 \
+                "$res/Python/framework-mlx-base/lib/python3.11/site-packages"
             )
             # 新增的 .pyc 改变了资源封印，重新 ad-hoc 签名外层 bundle
             codesign --force --sign - "$app"

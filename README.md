@@ -20,10 +20,10 @@
 | 参数 | 值 |
 |------|-----|
 | `ref` | `v0.8.6rc2` |
-| `pbs_installer_version` | `2026.12.11` |
+| `pbs_installer_version` | `2026.12.1` |
 | `dep_cutoff` | `2026-12-13T11:00:00Z` |
 
-（2026-12-13 发布之后的 PyPI 更新，如 fastapi 0.168.1、filelock 4.6.1、uvicorn 0.57.0 等，靠 `dep_cutoff` 排除；`pbs-installer` 2026.12.15 对应的新版 CPython 运行时布局与官方不同，所以固定在 2026.12.11。）
+（2026-12-13 发布之后的 PyPI 更新，如 fastapi 0.168.1、filelock 4.6.1、uvicorn 0.57.0 等，靠 `dep_cutoff` 排除；官方 v0.8.6rc2 的 CPython 运行时是 PBS 20261201 构建（tcl 9.0.4、itcl 4.3.8、pip 26.3），对应 `pbs-installer` 2026.12.1：再新的版本是 PBS 20261208+，tcl 升到 9.0.5、PyPI 上 12-10 起 pip 升级到 26.3.1。）
 
 ## 产出
 
