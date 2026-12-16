@@ -28,6 +28,16 @@ on:
         required: false
         default: ""
         type: string
+      pbs_installer_version:
+        description: "（可选）固定 pbs-installer 版本，如 2026.12.11（复刻官方 v0.8.6rc2 的 CPython 运行时层）；留空用最新"
+        required: false
+        default: ""
+        type: string
+      dep_cutoff:
+        description: "（可选）uv 依赖解析截止时间（UV_EXCLUDE_NEWER），如 2026-12-13T11:00:00Z（复刻官方 v0.8.6rc2 的依赖版本）；留空用最新"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -38,7 +48,10 @@ concurrency:
 
 jobs:
   build-dmg:
-    runs-on: macos-26
+    # GitHub 的 macOS 27 arm64 镜像（Xcode 27.2 / SDK macosx27.2）。
+    # 官方 v0.8.6rc2 的 Info.plist 里是 DTXcode=2720 / DTPlatformVersion=27.2，
+    # 用同一套工具链编出来的 Swift 二进制和 custom kernels 才对得上。
+    runs-on: xcode-27
     timeout-minutes: 240
     steps:
       - name: Resolve source ref in jundot/omlx
@@ -72,7 +85,9 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          if [ -d /Applications/Xcode_26.5.app ]; then
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            XCODE_APP=/Applications/Xcode_27.2.app
+          elif [ -d /Applications/Xcode_26.5.app ]; then
             XCODE_APP=/Applications/Xcode_26.5.app
           else
             XCODE_APP="$(cd "$(xcode-select -p)/.." && pwd)"
@@ -81,7 +96,12 @@ jobs:
           echo "Using Xcode: $XCODE_APP"
           xcodebuild -version
           echo "macOS SDK: $(xcrun --sdk macosx --show-sdk-version)"
-          # build.sh 里的 actool 路径写死了 /Applications/Xcode.app
+          # build.sh 里的 actool 路径写死了 /Applications/Xcode.app（在 xcode-27
+          # 镜像上是默认的 27.1），改成跟随 DEVELOPER_DIR 以使用选定的 Xcode。
+          sed -i '' 's#/Applications/Xcode.app/Contents/Developer/usr/bin/actool#${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool#' \
+            apps/omlx-mac/Scripts/build.sh
+          grep -q 'DEVELOPER_DIR:-/Applications/Xcode.app' apps/omlx-mac/Scripts/build.sh \
+            || { echo "::error::failed to patch ACTOOL path in build.sh"; exit 1; }
           if [ ! -e /Applications/Xcode.app ]; then
             sudo ln -s "$XCODE_APP" /Applications/Xcode.app
           fi
@@ -99,6 +119,8 @@ jobs:
 
       - name: Install build dependencies
         working-directory: src
+        env:
+          PBS_INSTALLER_VERSION: ${{ inputs.pbs_installer_version }}
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
@@ -107,18 +129,29 @@ jobs:
           echo "Pins from pyproject.toml: nanobind=$NANOBIND_PIN mlx=$MLX_PIN"
           test -n "$NANOBIND_PIN"
           test -n "$MLX_PIN"
+          PBS_SPEC="pbs-installer>=2026.10.26"
+          if [ -n "${PBS_INSTALLER_VERSION:-}" ]; then
+            PBS_SPEC="pbs-installer==${PBS_INSTALLER_VERSION}"
+          fi
           # venvstacks 驱动 packaging/build.py；其余是 setup.py build_ext 的
           # [build-system] 依赖（nanobind 必须与 MLX 构建时一致，见 build.sh 检查）
           python -m pip install \
-            "venvstacks>=0.7.0" "pbs-installer>=2026.10.26" \
+            "venvstacks>=0.7.0" "$PBS_SPEC" \
             "setuptools>=61.0" "wheel" "cmake>=3.27" \
             "nanobind==${NANOBIND_PIN}" "mlx==${MLX_PIN}"
           python -c "import venvstacks, nanobind; print('venvstacks OK, nanobind', nanobind.__version__)"
+          python -m pip show venvstacks pbs-installer | grep -E '^(Name|Version):'
 
       - name: Build venvstacks Python layers
         working-directory: src
+        env:
+          DEP_CUTOFF: ${{ inputs.dep_cutoff }}
         run: |
           set -euo pipefail
+          if [ -n "${DEP_CUTOFF:-}" ]; then
+            export UV_EXCLUDE_NEWER="$DEP_CUTOFF"
+            echo "Using UV_EXCLUDE_NEWER=$UV_EXCLUDE_NEWER"
+          fi
           python packaging/build.py --venvstacks-only
           test -d packaging/_export
           df -h /
@@ -228,25 +261,50 @@ jobs:
             echo "CFBundleVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")"
           }
 
+          # 官方发布流水线会在 omlx 包里生成 _build_info.py（cli banner 显示
+          # "Build: <YYMMDDHHMMSS>-<变体>"），并在暂存后预编译 omlx 的 .pyc。
+          write_build_info() {
+            local variant="$1"
+            printf 'build_number = "%s-%s"\n' "$(date -u +%y%m%d%H%M%S)" "$variant" > omlx/_build_info.py
+          }
+
+          precompile_omlx() {
+            local app="$1"
+            local res="$app/Contents/Resources"
+            local py="$res/Python/cpython-3.11/bin/python3"
+            (
+              cd "$res"
+              PYTHONHOME="$res/Python/cpython-3.11" "$py" -m compileall -q -j 0 omlx
+            )
+            # 新增的 .pyc 改变了资源封印，重新 ad-hoc 签名外层 bundle
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict "$app"
+          }
+
           echo "=== Variant 1/2: macOS 15 (Sequoia) ==="
+          write_build_info macos15-sequoia
           OMLX_EXPORT_DIR="$PWD/packaging/_export-15" \
           OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-15" \
           OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=15.0 \
             apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
           smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" 15.0
+          precompile_omlx "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app"
           make_dmg "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" \
                    "$PWD/dist/oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
           rm -rf apps/omlx-mac/build/Stage-15 packaging/_export-15
           df -h /
 
           echo "=== Variant 2/2: macOS 26-27 ==="
+          write_build_info macos26-27
           OMLX_EXPORT_DIR="$PWD/packaging/_export-26" \
           OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-26" \
           OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=26.0 \
             apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
           smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" 26.0
+          precompile_omlx "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app"
           make_dmg "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" \
                    "$PWD/dist/oMLX-${OMLX_VERSION}-macos26-27.dmg"
+          rm -f omlx/_build_info.py
           rm -rf apps/omlx-mac/build/Stage-26 packaging/_export-26
           df -h /
 
