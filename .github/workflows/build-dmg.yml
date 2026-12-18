@@ -366,27 +366,24 @@ jobs:
             tag="omlx-${OMLX_VERSION}-${short}-run${GITHUB_RUN_NUMBER}"
           fi
           commit="$(git rev-parse HEAD)"
-          ref_url="${GITHUB_SERVER_URL}/jundot/omlx/tree/${INPUT_REF}"
           commit_url="${GITHUB_SERVER_URL}/jundot/omlx/commit/${commit}"
           dl_base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           f15="oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
           f26="oMLX-${OMLX_VERSION}-macos26-27.dmg"
-          sha15="$(awk -v f="$f15" 'index($0,f){print $1}' dist/SHA256SUMS.txt)"
-          sha26="$(awk -v f="$f26" 'index($0,f){print $1}' dist/SHA256SUMS.txt)"
           cat > release_notes.md <<EOF
-          ## oMLX ${OMLX_VERSION} (${INPUT_REF})
+          **Download:** [macOS 26 / 27](${dl_base}/${f26}) | [macOS 15 Sequoia](${dl_base}/${f15}) | [SHA256SUMS.txt](${dl_base}/SHA256SUMS.txt)
 
-          Built from [\`jundot/omlx\` @ \`${INPUT_REF}\`](${ref_url}) · commit [\`${commit:0:7}\`](${commit_url}) · [workflow run #${GITHUB_RUN_NUMBER}](${run_url})
+          Built from [jundot/omlx](${GITHUB_SERVER_URL}/jundot/omlx) \`${INPUT_REF}\` @ [\`${commit:0:7}\`](${commit_url}) by [GitHub Actions run #${GITHUB_RUN_NUMBER}](${run_url}). Same build pipeline as upstream: Swift app, native Metal custom kernels (incl. NAX), bundled Python 3.11 environment.
 
-          **Download:** [macOS 26 / 27](${dl_base}/${f26}) · [macOS 15 Sequoia](${dl_base}/${f15}) · [SHA256SUMS.txt](${dl_base}/SHA256SUMS.txt)
-
-          | File | SHA-256 |
-          |------|---------|
-          | \`${f15}\` | \`${sha15}\` |
-          | \`${f26}\` | \`${sha26}\` |
-
-          The app is ad-hoc signed (same as the upstream source build), not Developer ID signed or notarized. On first launch: right-click → Open, or run \`xattr -dr com.apple.quarantine /Applications/oMLX.app\`. In-app auto-update will fail signature verification; download a newer release to update manually.
+          > [!NOTE]
+          > This build is ad-hoc signed (same as an upstream source build) — not Developer ID signed or notarized. On first launch, right-click → **Open**, or run:
+          >
+          > \`\`\`bash
+          > xattr -dr com.apple.quarantine /Applications/oMLX.app
+          > \`\`\`
+          >
+          > In-app auto-update will fail signature verification; download a newer release to update manually.
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist/*.dmg dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
