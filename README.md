@@ -8,6 +8,7 @@
 2. 填写参数：
    - `source_repo`：oMLX 源码仓库 `owner/name`，默认 `jundot/omlx`；也可以填自己的 fork，例如 `mufeng05/omlx`
    - `ref`：`source_repo` 的分支或 tag，例如 `main`（最新源码）、`v0.8.6rc2` 或 fork 上的自定义分支
+   - `dmg_variant`：要构建的 DMG 变体：`both`（默认，两个都构建）、`macos15-sequoia` 或 `macos26-27`（只构建其中一个，节省约一半时间）
    - `publish_release`：勾选后会把 DMG 发布为本仓库的 GitHub Release（不勾则只作为 workflow artifact 上传，保留 30 天）
    - `release_tag`：可选，自定义 Release tag（留空自动生成 `omlx-<版本>-<短commit>-run<编号>`）
    - `pbs_installer_version`：可选，固定 `pbs-installer` 版本（决定内嵌 CPython 3.11 运行时来自哪个 python-build-standalone 构建）

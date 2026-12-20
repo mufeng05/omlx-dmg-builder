@@ -23,6 +23,15 @@ on:
         required: true
         default: main
         type: string
+      dmg_variant:
+        description: "要构建的 DMG 变体"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - macos15-sequoia
+          - macos26-27
       publish_release:
         description: "把 DMG 发布为本仓库的 GitHub Release（否则仅作为 Actions artifact 上传）"
         required: false
@@ -172,17 +181,26 @@ jobs:
           test -d packaging/_export
           df -h /
 
-      - name: Prepare per-target exports (macOS 15 and macOS 26 wheels)
+      - name: Prepare per-target exports
         working-directory: src
+        env:
+          DMG_VARIANT: ${{ inputs.dmg_variant }}
         run: |
           set -euo pipefail
           rm -rf packaging/_export-15 packaging/_export-26
+          case "$DMG_VARIANT" in
+            both) targets="15 26" ;;
+            macos15-sequoia) targets="15" ;;
+            macos26-27) targets="26" ;;
+            *) echo "::error::unknown dmg_variant '$DMG_VARIANT'"; exit 1 ;;
+          esac
           # venvstacks 在 macOS 26 runner 上默认会挑 macosx_26_0 的 mlx wheel，
-          # 所以两个变体都显式换成各自的平台 wheel：
+          # 所以选中的变体都显式换成各自的平台 wheel：
           #   macos15-sequoia → macosx_15_0_arm64（官方 sequoia 包同样内嵌 15 的 wheel）
           #   macos26-27      → macosx_26_0_arm64（含 M5 NAX kernels）
-          cp -R packaging/_export packaging/_export-15
-          cp -R packaging/_export packaging/_export-26
+          for v in $targets; do
+            cp -R packaging/_export "packaging/_export-$v"
+          done
           python - <<'PY'
           import importlib.util
           import pathlib
@@ -192,13 +210,16 @@ jobs:
           )
           mod = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(mod)
-          mod.swap_platform_wheels(pathlib.Path("packaging/_export-15"), "15.0")
-          mod.swap_platform_wheels(pathlib.Path("packaging/_export-26"), "26.0")
+          for target, platform in (("15", "15.0"), ("26", "26.0")):
+              path = pathlib.Path(f"packaging/_export-{target}")
+              if path.is_dir():
+                  mod.swap_platform_wheels(path, platform)
           PY
           rm -rf packaging/_export
           # 官方 app 的 Python 层剪掉了开发/venvstacks 簿记文件：
           # cpython-3.11 只保留 bin/（python*）与 lib/；framework-mlx-base 只保留 lib/
           for d in packaging/_export-15 packaging/_export-26; do
+            [ -d "$d" ] || continue
             rm -rf "$d/__venvstacks__" \
                    "$d/cpython-3.11/include" "$d/cpython-3.11/share" \
                    "$d/framework-mlx-base/bin" "$d/framework-mlx-base/share"
@@ -210,14 +231,17 @@ jobs:
           rm -rf packaging/_build packaging/_wheels packaging/_platform_wheels
           echo "--- embedded mlx wheel tags ---"
           for d in packaging/_export-15 packaging/_export-26; do
+            [ -d "$d" ] || continue
             echo "[$d]"
             grep -h "^Tag: cp311-cp311-macosx" \
               "$d"/framework-mlx-base/lib/python3.11/site-packages/mlx-*.dist-info/WHEEL
           done
           df -h /
 
-      - name: Build DMGs (macos15-sequoia + macos26-27)
+      - name: Build DMGs
         working-directory: src
+        env:
+          DMG_VARIANT: ${{ inputs.dmg_variant }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -322,32 +346,36 @@ jobs:
             codesign --verify --deep --strict "$app"
           }
 
-          echo "=== Variant 1/2: macOS 15 (Sequoia) ==="
-          write_build_info macos15-sequoia
-          OMLX_EXPORT_DIR="$PWD/packaging/_export-15" \
-          OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-15" \
-          OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=15.0 \
-            apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
-          smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" 15.0
-          precompile_omlx "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app"
-          make_dmg "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" \
-                   "$PWD/dist/oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
-          rm -rf apps/omlx-mac/build/Stage-15 packaging/_export-15
-          df -h /
+          if [ "$DMG_VARIANT" = "both" ] || [ "$DMG_VARIANT" = "macos15-sequoia" ]; then
+            echo "=== Variant: macOS 15 (Sequoia) ==="
+            write_build_info macos15-sequoia
+            OMLX_EXPORT_DIR="$PWD/packaging/_export-15" \
+            OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-15" \
+            OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=15.0 \
+              apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
+            smoke_test "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" 15.0
+            precompile_omlx "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app"
+            make_dmg "$PWD/apps/omlx-mac/build/Stage-15/oMLX.app" \
+                     "$PWD/dist/oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
+            rm -rf apps/omlx-mac/build/Stage-15 packaging/_export-15
+            df -h /
+          fi
 
-          echo "=== Variant 2/2: macOS 26-27 ==="
-          write_build_info macos26-27
-          OMLX_EXPORT_DIR="$PWD/packaging/_export-26" \
-          OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-26" \
-          OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=26.0 \
-            apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
-          smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" 26.0
-          precompile_omlx "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app"
-          make_dmg "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" \
-                   "$PWD/dist/oMLX-${OMLX_VERSION}-macos26-27.dmg"
+          if [ "$DMG_VARIANT" = "both" ] || [ "$DMG_VARIANT" = "macos26-27" ]; then
+            echo "=== Variant: macOS 26-27 ==="
+            write_build_info macos26-27
+            OMLX_EXPORT_DIR="$PWD/packaging/_export-26" \
+            OMLX_NEXT_OUT="$PWD/apps/omlx-mac/build/Stage-26" \
+            OMLX_CUSTOM_KERNEL_DEPLOYMENT_TARGET=26.0 \
+              apps/omlx-mac/Scripts/build.sh release --with-custom-kernel --no-rebuild-donor
+            smoke_test "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" 26.0
+            precompile_omlx "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app"
+            make_dmg "$PWD/apps/omlx-mac/build/Stage-26/oMLX.app" \
+                     "$PWD/dist/oMLX-${OMLX_VERSION}-macos26-27.dmg"
+            rm -rf apps/omlx-mac/build/Stage-26 packaging/_export-26
+            df -h /
+          fi
           rm -f omlx/_build_info.py
-          rm -rf apps/omlx-mac/build/Stage-26 packaging/_export-26
-          df -h /
 
           shasum -a 256 dist/*.dmg | tee dist/SHA256SUMS.txt
           ls -lh dist
@@ -383,8 +411,18 @@ jobs:
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           f15="oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
           f26="oMLX-${OMLX_VERSION}-macos26-27.dmg"
+          links=""
+          if [ -f "dist/${f26}" ]; then
+            links="[macOS 26 / 27](${dl_base}/${f26})"
+          fi
+          if [ -f "dist/${f15}" ]; then
+            if [ -n "$links" ]; then links="${links} | "; fi
+            links="${links}[macOS 15 Sequoia](${dl_base}/${f15})"
+          fi
+          if [ -n "$links" ]; then links="${links} | "; fi
+          links="${links}[SHA256SUMS.txt](${dl_base}/SHA256SUMS.txt)"
           cat > release_notes.md <<EOF
-          **Download:** [macOS 26 / 27](${dl_base}/${f26}) | [macOS 15 Sequoia](${dl_base}/${f15}) | [SHA256SUMS.txt](${dl_base}/SHA256SUMS.txt)
+          **Download:** ${links}
 
           Built from [${INPUT_REPO}](${GITHUB_SERVER_URL}/${INPUT_REPO}) \`${INPUT_REF}\` @ [\`${commit:0:7}\`](${commit_url}) by [GitHub Actions run #${GITHUB_RUN_NUMBER}](${run_url}). Same build pipeline as upstream: Swift app, native Metal custom kernels (incl. NAX), bundled Python 3.11 environment.
 
