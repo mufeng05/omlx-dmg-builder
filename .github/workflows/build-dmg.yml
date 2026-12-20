@@ -1,6 +1,6 @@
 name: Build oMLX DMG
 
-# Builds oMLX.app + DMGs straight from jundot/omlx source on a GitHub-hosted
+# Builds oMLX.app + DMGs straight from an oMLX source repo on a GitHub-hosted
 # macOS 26 (Apple Silicon) runner, mirroring the repository's own release
 # pipeline: `packaging/build.py --venvstacks-only` for the embedded Python
 # layers and `apps/omlx-mac/Scripts/build.sh release --with-custom-kernel`
@@ -13,8 +13,13 @@ name: Build oMLX DMG
 on:
   workflow_dispatch:
     inputs:
+      source_repo:
+        description: "oMLX 源码仓库（owner/name），默认 jundot/omlx；例如 mufeng05/omlx"
+        required: true
+        default: jundot/omlx
+        type: string
       ref:
-        description: "jundot/omlx 的分支或 tag（例如 main、v0.8.6rc2）"
+        description: "源仓库的分支或 tag（例如 main、v0.8.6rc2）"
         required: true
         default: main
         type: string
@@ -43,7 +48,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: omlx-dmg-${{ inputs.ref }}
+  group: omlx-dmg-${{ inputs.source_repo }}-${{ inputs.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -54,28 +59,34 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 240
     steps:
-      - name: Resolve source ref in jundot/omlx
+      - name: Resolve source ref
         id: resolve
         env:
+          INPUT_REPO: ${{ inputs.source_repo }}
           INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
+          repo="$INPUT_REPO"
+          case "$repo" in
+            */*) ;;
+            *) echo "::error::source_repo '$repo' must be owner/name"; exit 1 ;;
+          esac
           ref="$INPUT_REF"
-          if git ls-remote --exit-code https://github.com/jundot/omlx.git "refs/heads/$ref" >/dev/null 2>&1; then
+          if git ls-remote --exit-code "https://github.com/${repo}.git" "refs/heads/$ref" >/dev/null 2>&1; then
             full="refs/heads/$ref"
-          elif git ls-remote --exit-code https://github.com/jundot/omlx.git "refs/tags/$ref" >/dev/null 2>&1; then
+          elif git ls-remote --exit-code "https://github.com/${repo}.git" "refs/tags/$ref" >/dev/null 2>&1; then
             full="refs/tags/$ref"
           else
-            echo "::error::ref '$ref' 不存在于 jundot/omlx（既不是分支也不是 tag）"
+            echo "::error::ref '$ref' 不存在于 ${repo}（既不是分支也不是 tag）"
             exit 1
           fi
           echo "full_ref=$full" >> "$GITHUB_OUTPUT"
-          echo "Using jundot/omlx @ $full"
+          echo "Using ${repo} @ $full"
 
-      - name: Checkout jundot/omlx
+      - name: Checkout oMLX source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          repository: jundot/omlx
+          repository: ${{ inputs.source_repo }}
           ref: ${{ steps.resolve.outputs.full_ref }}
           fetch-depth: 0
           path: src
@@ -356,6 +367,7 @@ jobs:
         working-directory: src
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_REPO: ${{ inputs.source_repo }}
           INPUT_REF: ${{ inputs.ref }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
@@ -366,7 +378,7 @@ jobs:
             tag="omlx-${OMLX_VERSION}-${short}-run${GITHUB_RUN_NUMBER}"
           fi
           commit="$(git rev-parse HEAD)"
-          commit_url="${GITHUB_SERVER_URL}/jundot/omlx/commit/${commit}"
+          commit_url="${GITHUB_SERVER_URL}/${INPUT_REPO}/commit/${commit}"
           dl_base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           f15="oMLX-${OMLX_VERSION}-macos15-sequoia.dmg"
@@ -374,7 +386,7 @@ jobs:
           cat > release_notes.md <<EOF
           **Download:** [macOS 26 / 27](${dl_base}/${f26}) | [macOS 15 Sequoia](${dl_base}/${f15}) | [SHA256SUMS.txt](${dl_base}/SHA256SUMS.txt)
 
-          Built from [jundot/omlx](${GITHUB_SERVER_URL}/jundot/omlx) \`${INPUT_REF}\` @ [\`${commit:0:7}\`](${commit_url}) by [GitHub Actions run #${GITHUB_RUN_NUMBER}](${run_url}). Same build pipeline as upstream: Swift app, native Metal custom kernels (incl. NAX), bundled Python 3.11 environment.
+          Built from [${INPUT_REPO}](${GITHUB_SERVER_URL}/${INPUT_REPO}) \`${INPUT_REF}\` @ [\`${commit:0:7}\`](${commit_url}) by [GitHub Actions run #${GITHUB_RUN_NUMBER}](${run_url}). Same build pipeline as upstream: Swift app, native Metal custom kernels (incl. NAX), bundled Python 3.11 environment.
 
           > [!NOTE]
           > This build is ad-hoc signed (same as an upstream source build) — not Developer ID signed or notarized. On first launch, right-click → **Open**, or run:
